@@ -15,6 +15,10 @@ modes:
                   into the function at the end instead of being backtracked (repair_helpers)
   chopchop        ChopChop + the "basic" JS pruner (chat template + rewritten prompt, as
                   the ChopChop integration was designed)
+  unconstrained_chat        plain greedy decoding with ChopChop's chat prompt and signature seed
+                  (generators/chat_generator.py): ChopChop without its constraint
+  unconstrained_chat_think  the same, but the model thinks first (Qwen3.5), for at most
+                  --think_cap tokens
 
 One JSON file per task in --out, written atomically; tasks that already have one are skipped,
 so an interrupted run is resumed by running the same command again. --out/run_meta.json
@@ -35,7 +39,8 @@ sys.path.insert(0, REPO)
 DATASET = os.path.join(REPO, 'datasets', 'js_prompts_mbpp.jsonl')
 ITERGEN_GRAMMAR = os.path.join(REPO, 'generators', 'grammars', 'javascript.lark')
 CHOPCHOP_GRAMMAR = os.path.join(REPO, 'generators', 'grammars', 'javascript_chopchop.lark')
-MODES = ('unconstrained', 'itergen_off', 'itergen_on', 'itergen_on_repair', 'chopchop')
+MODES = ('unconstrained', 'itergen_off', 'itergen_on', 'itergen_on_repair', 'chopchop',
+         'unconstrained_chat', 'unconstrained_chat_think')
 
 
 def parse_args():
@@ -54,6 +59,8 @@ def parse_args():
     p.add_argument('--wall_cap', type=float, default=0,
                    help='chopchop: per-task wall-clock cap in seconds, a safety net for tasks that '
                         'run for hours with almost no check time (0 = none); recorded per task')
+    p.add_argument('--think_cap', type=int, default=4096,
+                   help='unconstrained_chat_think: most tokens of thinking; then it is closed by force')
     p.add_argument('--list_todo', action='store_true', help='print the tasks not done yet and exit')
     p.add_argument('--tasks_file', default=None, help='do only the tasks named in this file')
     p.add_argument('--threads', type=int, default=None, help='torch CPU threads')
@@ -92,6 +99,10 @@ def build(args):
     if args.mode == 'unconstrained':
         from generators.hf_generator import HFGenerator
         return HFGenerator(args.model)
+    if args.mode.startswith('unconstrained_chat'):
+        from generators.chat_generator import ChatGenerator
+        return ChatGenerator(args.model, think=(args.mode == 'unconstrained_chat_think'),
+                             think_cap=args.think_cap)
     if args.mode.startswith('itergen'):
         from generators.itergen_generator import ItergenGenerator
         return ItergenGenerator(args.model, ITERGEN_GRAMMAR, temperature=0.0,
@@ -110,7 +121,7 @@ def build(args):
 def generate(gen, mode, task, max_new_tokens):
     """(completion, stats) for one task."""
     stops = task.get('stop_tokens')
-    if mode == 'unconstrained':
+    if mode.startswith('unconstrained'):
         out = gen.generate(task['prompt'], stops, temperature=0.0, max_new_tokens=max_new_tokens)
         return out, dict(gen.last_stats)
     if mode.startswith('itergen'):
@@ -147,6 +158,8 @@ def main():
                     decoding='greedy', dataset=os.path.relpath(DATASET, REPO),
                     check_cpu_limit_s=(args.check_cpu_limit or None) if args.mode == 'chopchop' else None,
                     sample=args.sample, seed=args.seed if args.sample else None)
+    if args.mode == 'unconstrained_chat_think':
+        settings['think_cap'] = args.think_cap
     meta_path = os.path.join(args.out, 'run_meta.json')
     env = environment()
     if os.path.exists(meta_path):
